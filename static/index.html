@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>City Health | AI Dashboard</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: #f0f2f5; display: flex; justify-content: center; padding-top: 50px; height: 100vh; margin: 0; }
+        .container { display: flex; gap: 20px; width: 1300px; height: 700px; }
+        
+        /* PHONE UI */
+        .phone-box { flex: 1; background: white; border-radius: 30px; padding: 40px; box-shadow: 0 20px 40px rgba(0,0,0,0.1); display: flex; flex-direction: column; align-items: center; text-align: center; }
+        .logo { font-size: 40px; margin-bottom: 10px; }
+        h2 { margin: 0 0 30px 0; color: #333; }
+        .status-badge { background: #eee; padding: 8px 16px; border-radius: 20px; font-weight: bold; font-size: 14px; color: #666; margin-bottom: 30px; transition: 0.3s; }
+        .status-badge.on-call { background: #d4edda; color: #155724; }
+        .status-badge.listening { background: #cce5ff; color: #004085; animation: pulse 1.5s infinite; }
+        button { padding: 18px 40px; font-size: 18px; border-radius: 50px; border: none; cursor: pointer; font-weight: bold; width: 100%; transition: 0.2s; }
+        #callBtn { background: #007bff; color: white; }
+        #hangupBtn { background: #dc3545; color: white; display: none; }
+
+        /* CHAT UI */
+        .chat-panel { flex: 1.2; background: white; border-radius: 30px; padding: 20px; box-shadow: 0 20px 40px rgba(0,0,0,0.1); display: flex; flex-direction: column; overflow: hidden; }
+        .chat-feed { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 15px; padding: 10px; }
+        .msg { padding: 12px 18px; border-radius: 18px; max-width: 80%; line-height: 1.4; font-size: 15px; }
+        .user { align-self: flex-end; background: #007bff; color: white; }
+        .ai { align-self: flex-start; background: #f1f3f4; color: #333; }
+
+        /* DASHBOARD UI */
+        .dashboard-panel { flex: 1.5; background: white; border-radius: 30px; padding: 25px; box-shadow: 0 20px 40px rgba(0,0,0,0.1); display: flex; flex-direction: column; border: 2px solid #eef0f2; }
+        .patient-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+        .patient-table th { text-align: left; color: #888; padding: 10px; border-bottom: 2px solid #eee; }
+        .patient-table td { padding: 12px 10px; border-bottom: 1px solid #f5f5f5; color: #444; }
+        .doc-tag { background: #e3f2fd; color: #0d47a1; padding: 4px 8px; border-radius: 6px; font-size: 12px; font-weight: bold; }
+        
+        /* EMAIL BUTTON STYLE */
+        .email-btn {
+            background: #28a745; color: white; border: none; padding: 6px 12px; 
+            border-radius: 4px; cursor: pointer; font-size: 12px; width: auto;
+        }
+        .email-btn:hover { background: #218838; transform: scale(1.05); }
+
+        @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.5; } 100% { opacity: 1; } }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div class="phone-box">
+        <div class="logo">🏥</div>
+        <h2>City Health AI</h2>
+        <div id="status" class="status-badge">Ready to Call</div>
+        <div style="flex-grow: 1;"></div> 
+        <button id="callBtn" onclick="startCall()">📞 START CALL</button>
+        <button id="hangupBtn" onclick="endCall()">❌ HANG UP</button>
+    </div>
+
+    <div class="chat-panel">
+        <div style="border-bottom: 1px solid #eee; padding-bottom: 10px; margin-bottom: 10px; font-weight: bold; color: #555;">Live Transcript</div>
+        <div id="chatFeed" class="chat-feed"></div>
+    </div>
+
+    <div class="dashboard-panel">
+        <div style="font-weight: bold; margin-bottom: 15px;">📋 Patient Dashboard</div>
+        <div style="overflow-y: auto; flex: 1;">
+            <table class="patient-table">
+                <thead>
+                    <tr>
+                        <th>Time</th>
+                        <th>Name</th>
+                        <th>Issue</th>
+                        <th>Assigned Dr.</th>
+                        <th>Action</th>
+                    </tr>
+                </thead>
+                <tbody id="dashboardBody"></tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<script>
+    const callBtn = document.getElementById('callBtn');
+    const hangupBtn = document.getElementById('hangupBtn');
+    const statusDiv = document.getElementById('status');
+    const chatFeed = document.getElementById('chatFeed');
+    const dashboardBody = document.getElementById('dashboardBody');
+    
+    let recognition;
+    let isCallActive = false;
+    let isAiProcessing = false;
+    let synth = window.speechSynthesis;
+    let preferredVoice = null;
+
+    // --- 1. VOICE FIX: FORCE ENGLISH ---
+    function loadVoices() {
+        const voices = synth.getVoices();
+        
+        // Priority 1: Google US English (Chrome default, very natural)
+        // Priority 2: Microsoft Zira or David (Windows default)
+        // Priority 3: Any US English voice
+        // Priority 4: Any English voice
+        
+        preferredVoice = voices.find(v => v.name.includes("Google") && v.lang.includes("en-US"));
+        
+        if (!preferredVoice) {
+            preferredVoice = voices.find(v => v.name.includes("Zira") || v.name.includes("David"));
+        }
+        if (!preferredVoice) {
+            preferredVoice = voices.find(v => v.lang === "en-US");
+        }
+        if (!preferredVoice) {
+            preferredVoice = voices.find(v => v.lang.startsWith("en"));
+        }
+
+        if (preferredVoice) {
+            console.log("✅ Selected Voice:", preferredVoice.name);
+        } else {
+            console.log("⚠️ No specific English voice found. Using system default.");
+        }
+    }
+
+    // Load voices immediately and whenever they change
+    loadVoices();
+    if (speechSynthesis.onvoiceschanged !== undefined) {
+        speechSynthesis.onvoiceschanged = loadVoices;
+    }
+
+    // --- SPEECH RECOGNITION ---
+    if ('webkitSpeechRecognition' in window) {
+        recognition = new webkitSpeechRecognition();
+        recognition.continuous = false; 
+        recognition.lang = 'en-US'; // Strict English input
+        recognition.interimResults = false;
+
+        recognition.onstart = function() {
+            if (isAiProcessing) { recognition.stop(); return; }
+            if(isCallActive) {
+                statusDiv.innerText = "👂 Listening...";
+                statusDiv.className = "status-badge listening";
+            }
+        };
+
+        recognition.onend = function() {
+            if (isCallActive && !isAiProcessing) { recognition.start(); } 
+        };
+
+        recognition.onresult = async function(event) {
+            const text = event.results[0][0].transcript;
+            isAiProcessing = true;
+            recognition.stop();
+            
+            addMessage('user', text);
+            statusDiv.innerText = "🤔 Sarah is thinking...";
+            statusDiv.className = "status-badge";
+
+            try {
+                const response = await fetch('http://localhost:8000/chat', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ message: text })
+                });
+                const data = await response.json();
+                
+                addMessage('ai', data.reply);
+                speak(data.reply);
+            } catch (err) {
+                console.error("Error:", err);
+                isAiProcessing = false;
+            }
+        };
+    } else {
+        alert("Sorry, this browser doesn't support speech recognition. Try Chrome.");
+    }
+
+    // --- SPEECH SYNTHESIS ---
+    function speak(text) {
+        isAiProcessing = true;
+        statusDiv.innerText = "🗣️ Sarah Speaking...";
+        statusDiv.className = "status-badge on-call";
+
+        const utterance = new SpeechSynthesisUtterance(text);
+        
+        // Force the voice and language
+        if (preferredVoice) {
+            utterance.voice = preferredVoice;
+        }
+        utterance.lang = 'en-US'; // IMPORTANT: Forces English pronunciation
+        utterance.rate = 1.0; 
+        utterance.pitch = 1.0;
+
+        utterance.onend = function() {
+            isAiProcessing = false;
+            if (isCallActive) {
+                recognition.start();
+            }
+        }
+        
+        synth.cancel();
+        synth.speak(utterance);
+    }
+
+    // --- ACTIONS ---
+    function startCall() {
+        loadVoices(); // Ensure voice is loaded before starting
+        isCallActive = true;
+        isAiProcessing = true; 
+
+        callBtn.style.display = 'none';
+        hangupBtn.style.display = 'block';
+        chatFeed.innerHTML = ""; 
+        
+        const greeting = "Hi, City Health. This is Sarah. How can I help?";
+        addMessage('ai', greeting);
+        speak(greeting);
+    }
+
+    async function endCall() {
+        isCallActive = false;
+        isAiProcessing = false;
+        recognition.stop();
+        synth.cancel(); 
+        
+        callBtn.style.display = 'block';
+        hangupBtn.style.display = 'none';
+        
+        statusDiv.innerText = "Saving Data...";
+        statusDiv.className = "status-badge processing";
+
+        try {
+            const response = await fetch('http://localhost:8000/summarize', { method: 'POST' });
+            const data = await response.json();
+            
+            if(data.status === "success") {
+                statusDiv.innerText = "Call Saved";
+                statusDiv.className = "status-badge";
+                addToDashboard(data.new_entry);
+            } else {
+                statusDiv.innerText = "Save Failed";
+            }
+
+        } catch (e) {
+            console.error(e);
+            statusDiv.innerText = "Error Saving";
+        }
+    }
+
+    function addMessage(role, text) {
+        const div = document.createElement('div');
+        div.className = `msg ${role}`;
+        div.innerText = text;
+        chatFeed.appendChild(div);
+        chatFeed.scrollTop = chatFeed.scrollHeight;
+    }
+
+    function addToDashboard(entry) {
+        const row = document.createElement('tr');
+        row.innerHTML = `
+            <td>${entry.time}</td>
+            <td style="font-weight:bold;">${entry.name}</td>
+            <td style="color:#d32f2f;">${entry.issue}</td>
+            <td><span class="doc-tag">${entry.doctor}</span></td>
+            <td><button class="email-btn" onclick="sendEmail(${entry.id}, this)">✉️ Send</button></td>
+        `;
+        dashboardBody.prepend(row);
+    }
+
+    async function sendEmail(id, btn) {
+        btn.innerText = "Sending...";
+        btn.style.background = "#aaa";
+        try {
+            const res = await fetch('http://localhost:8000/send-email', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ id: id })
+            });
+            const data = await res.json();
+            if(data.status === "success") {
+                btn.innerText = "✅ Sent";
+                btn.style.background = "#28a745";
+            } else {
+                alert("Error sending email: " + data.message);
+                btn.innerText = "❌ Retry";
+            }
+        } catch(e) {
+            alert("Network Error");
+        }
+    }
+</script>
+
+</body>
+</html>
